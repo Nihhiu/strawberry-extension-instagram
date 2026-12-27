@@ -169,7 +169,7 @@ const server = createBridgeServer({
             platformName: PLATFORM_NAME,
             title: t.title,
             unread: t.unread,
-            ts: t.ts || Date.now(),
+            ts: t.ts || 0,
             preview: t.preview,
           }),
         )
@@ -182,7 +182,7 @@ const server = createBridgeServer({
     },
     async send(body) {
       requireSession();
-      if (body.attachments?.length && !body.text) {
+      if (body.attachments?.length) {
         throw new BridgeError("envio de mídia ainda não suportado nesta bridge (501)", 501);
       }
       const externalId = body.conversationId?.includes(":")
