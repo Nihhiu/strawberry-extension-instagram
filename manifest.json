@@ -1,7 +1,7 @@
 {
   "id": "com.strawberry.instagram",
   "name": "Instagram",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   "platform": {
     "name": "Instagram",
@@ -11,7 +11,7 @@
   "transport": "sidecar",
   "entrypoint": "server.mjs",
   "endpoint": "http://127.0.0.1:8793",
-  "protocol": "bridge/1.1",
+  "protocol": "bridge/1.7",
   "capabilities": [
     "sendText"
   ],
