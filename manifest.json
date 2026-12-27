@@ -1,7 +1,7 @@
 {
   "id": "com.strawberry.instagram",
   "name": "Instagram",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   "platform": {
     "name": "Instagram",
