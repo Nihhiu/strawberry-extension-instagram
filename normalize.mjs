@@ -44,9 +44,13 @@ export function normalizeThread(thread, { providerId = PROVIDER_ID } = {}) {
 }
 
 /** item direct_v2 -> Message normalizada (ou null se for item não-mensagem). */
-export function normalizeItem(item, { threadId, myUserId, title }) {
+export function normalizeItem(item, { threadId, myUserId, title, selfName = "", userNameFor }) {
   if (!item?.id) return null;
   const fromMe = myUserId != null && String(item.user_id) === String(myUserId);
+  const cleanName = (v) => {
+    const s = typeof v === "string" ? v.trim() : "";
+    return s && s !== "Marina Silva" ? s : "";
+  };
   const ts = tsMs(item.timestamp);
   const kind = item.media?.media_type != null ? "image/jpeg" : item.video_urls ? "video/mp4" : null;
   const attachment = kind
@@ -60,7 +64,9 @@ export function normalizeItem(item, { threadId, myUserId, title }) {
     id: `${threadId}:${item.id}`,
     conversationId: `${PROVIDER_ID}:${threadId}`,
     side: fromMe ? "out" : "in",
-    authorName: fromMe ? "Marina Silva" : title,
+    authorName: fromMe
+      ? cleanName(selfName) || "Eu"
+      : cleanName(userNameFor?.(item.user_id)) || cleanName(title) || "Instagram",
     text,
     ts,
     platformName: PLATFORM_NAME,

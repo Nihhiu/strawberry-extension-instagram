@@ -21,8 +21,21 @@ const POLL_MS = Number(process.env.INSTAGRAM_POLL_MS ?? 60_000);
 
 let cookie = "";
 let myUserId = null;
+let selfName = "";
 let auth = { state: "logged_out", detail: "cookie de sessão não importado" };
 const threads = new Map(); // threadId -> {title, unread, ts, preview}
+const threadUsers = new Map(); // threadId -> Map<userId, displayName>
+
+function rememberUsers(threadId, users) {
+  if (!Array.isArray(users)) return;
+  let map = threadUsers.get(threadId);
+  if (!map) { map = new Map(); threadUsers.set(threadId, map); }
+  for (const u of users) {
+    const id = u?.pk ?? u?.id;
+    const name = String(u?.full_name || u?.username || "").trim();
+    if (id != null && name) map.set(String(id), name);
+  }
+}
 const messagesByThread = new Map();
 let firstSyncDone = false;
 let syncing = null;
@@ -77,10 +90,14 @@ async function syncNow() {
   if (syncing) return syncing;
   syncing = (async () => {
     const data = await igFetch("/api/v1/direct_v2/inbox/?limit=20");
+    if (data?.viewer_id != null) myUserId = String(data.viewer_id);
+    const viewer = data?.viewer;
+    if (viewer?.full_name || viewer?.username) selfName = String(viewer.full_name || viewer.username).trim();
     const list = data?.inbox?.threads ?? [];
     for (const thread of list) {
       const norm = normalizeThread(thread);
       if (!norm) continue;
+      rememberUsers(norm.externalId, thread.users);
       const prev = threads.get(norm.externalId);
       threads.set(norm.externalId, {
         title: norm.title,
@@ -102,11 +119,19 @@ async function syncNow() {
 
 async function fetchThreadItems(threadId, { broadcastNew = false } = {}) {
   const data = await igFetch(`/api/v1/direct_v2/threads/${encodeURIComponent(threadId)}/?limit=30`);
+  rememberUsers(threadId, data?.thread?.users);
+  if (data?.thread?.viewer_id != null) myUserId = String(data.thread.viewer_id);
   const items = [...(data?.thread?.items ?? [])].reverse(); // API: mais recentes primeiro
   const info = threads.get(threadId);
   const title = info?.title ?? "Instagram";
   const normalized = items
-    .map((item) => normalizeItem(item, { threadId, myUserId, title }))
+    .map((item) => normalizeItem(item, {
+      threadId,
+      myUserId,
+      title,
+      selfName,
+      userNameFor: (uid) => threadUsers.get(threadId)?.get(String(uid)) || "",
+    }))
     .filter(Boolean);
   const existing = messagesByThread.get(threadId) ?? [];
   const existingIds = new Set(existing.map((m) => m.id));
@@ -198,7 +223,7 @@ const server = createBridgeServer({
         id: `${externalId}:${itemId}`,
         conversationId: `${PROVIDER_ID}:${externalId}`,
         side: "out",
-        authorName: "Marina Silva",
+        authorName: selfName || "Eu",
         text: body.text ?? "",
         ts: Date.now(),
         platformName: PLATFORM_NAME,

@@ -100,6 +100,7 @@ try {
     })
   ).json();
   assert.equal(sentMsg.status, "delivered");
+  assert.notEqual(sentMsg.authorName, "Marina Silva", "autor próprio nunca usa nome fictício");
   assert.ok(sent.some((b) => decodeURIComponent(b.replace(/\+/g, " ")).includes("olá IG")), "mock recebeu o envio");
 
   const editRes = await fetch(`${BASE}/messages/edit`, {
