@@ -1,0 +1,242 @@
+[
+  {
+    "name": "ana",
+    "thread": {
+      "input": {
+        "thread_id": "t1",
+        "users": [
+          {
+            "pk": 42,
+            "username": "ana.martins",
+            "full_name": "Ana Martins"
+          }
+        ],
+        "read_state": 1,
+        "last_permanent_item": {
+          "id": "m1",
+          "user_id": 42,
+          "text": "Olá do Instagram",
+          "timestamp": "1790000001000000"
+        }
+      },
+      "expected": {
+        "id": "com.strawberry.instagram:t1",
+        "providerId": "com.strawberry.instagram",
+        "externalId": "t1",
+        "platformId": "instagram",
+        "platformName": "Instagram",
+        "title": "Ana Martins",
+        "initials": "AM",
+        "tone": "peach",
+        "subtitle": "Instagram",
+        "online": false,
+        "kind": "dm",
+        "unread": 0,
+        "priority": false,
+        "archived": false,
+        "lastPreview": "Olá do Instagram",
+        "sortKey": 1790000001000
+      }
+    }
+  },
+  {
+    "name": "sem-user-anexo",
+    "thread": {
+      "input": {
+        "thread_id": "t2",
+        "users": [],
+        "unseen_count": 3,
+        "last_permanent_item": {
+          "id": "m9",
+          "user_id": 9,
+          "timestamp": 1790000002000000
+        }
+      },
+      "expected": {
+        "id": "com.strawberry.instagram:t2",
+        "providerId": "com.strawberry.instagram",
+        "externalId": "t2",
+        "platformId": "instagram",
+        "platformName": "Instagram",
+        "title": "Instagram",
+        "initials": "IN",
+        "tone": "berry",
+        "subtitle": "Instagram",
+        "online": false,
+        "kind": "dm",
+        "unread": 3,
+        "priority": false,
+        "archived": false,
+        "lastPreview": "[anexo]",
+        "sortKey": 1790000002000
+      }
+    }
+  },
+  {
+    "name": "in-texto",
+    "item": {
+      "input": {
+        "id": "m1",
+        "user_id": 42,
+        "text": "Olá do Instagram",
+        "timestamp": "1790000001000000"
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana Martins",
+        "selfName": "",
+        "userNameForResult": "Ana Martins"
+      },
+      "expected": {
+        "id": "t1:m1",
+        "conversationId": "com.strawberry.instagram:t1",
+        "side": "in",
+        "authorName": "Ana Martins",
+        "text": "Olá do Instagram",
+        "ts": 1790000001000,
+        "status": "received"
+      }
+    }
+  },
+  {
+    "name": "out-proprio",
+    "item": {
+      "input": {
+        "id": "m2",
+        "user_id": 7,
+        "text": "resposta",
+        "timestamp": 1790000003000000
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana Martins",
+        "selfName": "Eu Próprio",
+        "userNameForResult": ""
+      },
+      "expected": {
+        "id": "t1:m2",
+        "conversationId": "com.strawberry.instagram:t1",
+        "side": "out",
+        "authorName": "Eu Próprio",
+        "text": "resposta",
+        "ts": 1790000003000,
+        "status": "delivered"
+      }
+    }
+  },
+  {
+    "name": "out-nome-invalido",
+    "item": {
+      "input": {
+        "id": "m3",
+        "user_id": 7,
+        "text": "x",
+        "timestamp": 1790000004000000
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana",
+        "selfName": "Marina Silva",
+        "userNameForResult": ""
+      },
+      "expected": {
+        "id": "t1:m3",
+        "conversationId": "com.strawberry.instagram:t1",
+        "side": "out",
+        "authorName": "Eu",
+        "text": "x",
+        "ts": 1790000004000,
+        "status": "delivered"
+      }
+    }
+  },
+  {
+    "name": "in-foto",
+    "item": {
+      "input": {
+        "id": "m4",
+        "user_id": 42,
+        "media": {
+          "media_type": 1
+        },
+        "timestamp": 1790000005000000
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana",
+        "selfName": "",
+        "userNameForResult": "Ana Martins"
+      },
+      "expected": {
+        "id": "t1:m4",
+        "conversationId": "com.strawberry.instagram:t1",
+        "side": "in",
+        "authorName": "Ana Martins",
+        "text": "[Foto do Instagram]",
+        "ts": 1790000005000,
+        "status": "received",
+        "attachments": [
+          {
+            "name": "Foto do Instagram",
+            "meta": "JPEG"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "in-partilha",
+    "item": {
+      "input": {
+        "id": "m5",
+        "user_id": 42,
+        "media_share": {},
+        "timestamp": 1790000006000000
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana",
+        "selfName": "",
+        "userNameForResult": "Ana Martins"
+      },
+      "expected": {
+        "id": "t1:m5",
+        "conversationId": "com.strawberry.instagram:t1",
+        "side": "in",
+        "authorName": "Ana Martins",
+        "text": "[Publicação partilhada]",
+        "ts": 1790000006000,
+        "status": "received",
+        "attachments": [
+          {
+            "name": "Publicação partilhada",
+            "meta": "JPEG"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "in-sem-texto",
+    "item": {
+      "input": {
+        "id": "m6",
+        "user_id": 42,
+        "timestamp": 1790000007000000
+      },
+      "ctx": {
+        "threadId": "t1",
+        "myUserId": "7",
+        "title": "Ana",
+        "selfName": "",
+        "userNameForResult": "Ana"
+      },
+      "expected": null
+    }
+  }
+]
