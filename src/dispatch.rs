@@ -1,11 +1,12 @@
 // Despacho partilhado HTTP/stdio (Bridge v1.7): método -> handler.
 // Mesma semântica das rotas — paridade 1:1 com common/bridge-server.mjs
-// restringida às capacidades reais desta bridge (sendText).
+// restringida às capacidades reais desta bridge (sendText, readReceipts).
 use crate::error::{BridgeError, BridgeResult};
 use crate::normalize::{
-    build_conversation, build_message, js_string, now_ms, percent_encode_segment,
-    ConversationInput, MessageInput, CAPABILITIES, PROVIDER_ID,
+    build_conversation, build_message, js_string, now_ms, ConversationInput, MessageInput,
+    CAPABILITIES, PROVIDER_ID,
 };
+use crate::instagram::has_session_cookie;
 use crate::state::App;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -126,6 +127,9 @@ fn conversations(app: &Arc<App>) -> BridgeResult<Value> {
                     unread: t.unread,
                     ts: if t.ts != 0 { t.ts } else { 0 },
                     preview: t.preview.clone(),
+                    last_outbound_ts: t.last_outbound_ts,
+                    kind: if t.is_group { "group".into() } else { "dm".into() },
+                    members: t.members.clone(),
                 },
                 now,
             ));
@@ -158,16 +162,24 @@ fn write_cookie_file(app: &App, value: &str) -> BridgeResult<()> {
 
 fn auth_cookie(app: &Arc<App>, params: &Value) -> BridgeResult<Value> {
     let value = param_str(params, "value").unwrap_or_default();
-    let value = value.trim().to_string();
+    // Cola com aspas à volta (copiar de DevTools) não pode partir a sessão.
+    let value = value.trim().trim_matches('"').trim().to_string();
     if value.is_empty() {
         return Err(BridgeError::bad_request("cookie vazio"));
+    }
+    if !has_session_cookie(&value) {
+        return Err(BridgeError::bad_request(
+            "o cookie não tem sessionid=… válido — entra na web pela janela de login ou copia o cookie sessionid completo do browser",
+        ));
     }
     {
         let mut g = app.inner.lock().unwrap();
         g.cookie = value.clone();
     }
+    // Sessão GraphQL nova para este cookie (jar/tokens da conta anterior fora).
+    app.reset_gql_session();
     write_cookie_file(app, &value)?;
-    match app.ig_fetch("/api/v1/direct_v2/inbox/?limit=1", "GET", None) {
+    match app.probe_session() {
         Ok(_) => {
             let mut g = app.inner.lock().unwrap();
             g.auth_state = "logged_in".to_string();
@@ -193,8 +205,14 @@ fn auth_logout(app: &App) -> BridgeResult<Value> {
         g.auth_detail = "sessão terminada nesta bridge".to_string();
         g.threads.clear();
         g.messages_by_thread.clear();
+        g.thread_users.clear();
+        g.thread_fbid_to_igid.clear();
+        g.internal_thread_ids.clear();
+        g.viewer_fbid = None;
+        g.my_user_id = None;
         g.first_sync_done = false;
     }
+    app.reset_gql_session();
     // Desvio deliberado face ao rmSync recursivo da pasta de sessão do
     // Node: apaga só cookie.txt (documentado no README).
     let _ = std::fs::remove_file(app.config.cookie_file());
@@ -219,22 +237,15 @@ fn send(app: &Arc<App>, params: &Value) -> BridgeResult<Value> {
         None => conversation_id.clone(),
     };
     let text = param_str(params, "text").unwrap_or_default();
-    let path = format!(
-        "/api/v1/direct_v2/threads/{}/items/",
-        percent_encode_segment(&external_id)
-    );
-    let data = app.ig_fetch(&path, "POST", Some(("text", &text)))?;
-    let item_id = data
-        .get("id")
+    if text.trim().is_empty() {
+        return Err(BridgeError::bad_request("mensagem vazia"));
+    }
+    let reply_item = params
+        .get("replyTo")
         .filter(|v| !v.is_null())
-        .and_then(|v| js_string(Some(v)))
-        .or_else(|| {
-            data.get("item")
-                .and_then(|i| i.get("id"))
-                .filter(|v| !v.is_null())
-                .and_then(|v| js_string(Some(v)))
-        })
-        .unwrap_or_else(|| format!("out-{}", now_ms()));
+        .and_then(crate::instagram::reply_item_id);
+    let data = app.send_text_graphql(&external_id, &text, reply_item)?;
+    let item_id = crate::instagram::find_mid(&data).unwrap_or_else(|| format!("out-{}", now_ms()));
     let (self_name,) = {
         let g = app.inner.lock().unwrap();
         (g.self_name.clone(),)
@@ -267,9 +278,68 @@ fn send(app: &Arc<App>, params: &Value) -> BridgeResult<Value> {
         if let Some(info) = g.threads.get_mut(&external_id) {
             info.ts = ts;
             info.preview = text.clone();
+            // Envio próprio concluído: marca outbound; unread local fica
+            // como está (o `unseen_count` do servidor manda no próximo sync).
+            info.last_outbound_ts = Some(ts);
         }
     }
     Ok(message)
+}
+
+/// Item id (segmento após `{external}:`) da mensagem a marcar seen:
+/// a última incoming; se nenhuma, a última da lista. None se não há mensagens.
+fn latest_seen_item_id(messages: &[Value], external_id: &str) -> Option<String> {
+    let pick = messages
+        .iter()
+        .rev()
+        .find(|m| m.get("side").and_then(|s| s.as_str()) == Some("in"))
+        .or_else(|| messages.last())?;
+    let id = pick.get("id").and_then(|i| i.as_str())?;
+    let prefix = format!("{external_id}:");
+    let item = match id.strip_prefix(&prefix) {
+        Some(rest) => rest.to_string(),
+        None => id.rsplit(':').next().unwrap_or(id).to_string(),
+    };
+    if item.is_empty() {
+        None
+    } else {
+        Some(item)
+    }
+}
+
+fn read(app: &Arc<App>, params: &Value) -> BridgeResult<Value> {
+    require_session(app)?;
+    let conversation_id = param_str(params, "conversationId").unwrap_or_default();
+    let external_id = match conversation_id.find(':') {
+        Some(idx) => conversation_id[idx + 1..].to_string(),
+        None => conversation_id.clone(),
+    };
+    // Mark-as-read GraphQL do cliente web
+    // (useIGDMarkThreadAsReadMutation): ig_thread_igid é o thread_id
+    // interno MLS guardado no sync, não o id inbox. Sem item resolvível
+    // não há nada para marcar no servidor — fica só o zeramento local.
+    let messages = load_messages(app, &external_id)?;
+    if let Some(item_id) = latest_seen_item_id(&messages, &external_id) {
+        let internal_id = {
+            let g = app.inner.lock().unwrap();
+            g.internal_thread_ids
+                .get(&external_id)
+                .cloned()
+                .unwrap_or_else(|| external_id.clone())
+        };
+        app.mark_read_graphql(&external_id, &internal_id, &item_id)?;
+    }
+    {
+        let mut g = app.inner.lock().unwrap();
+        if let Some(info) = g.threads.get_mut(&external_id) {
+            info.unread = 0;
+        }
+    }
+    app.broadcast(json!({
+        "type": "conversation.updated",
+        "conversationId": format!("{PROVIDER_ID}:{external_id}"),
+    }));
+    Ok(json!({ "ok": true }))
 }
 
 pub fn dispatch(app: &Arc<App>, method: &str, params: &Value) -> BridgeResult<Value> {
@@ -301,9 +371,7 @@ pub fn dispatch(app: &Arc<App>, method: &str, params: &Value) -> BridgeResult<Va
         "typing" => Err(BridgeError::not_implemented(
             "typing não implementado nesta bridge",
         )),
-        "read" => Err(BridgeError::not_implemented(
-            "read não implementado nesta bridge",
-        )),
+        "read" => read(app, params),
         "delete" => Err(BridgeError::not_implemented(
             "delete não implementado nesta bridge",
         )),
@@ -371,10 +439,11 @@ mod tests {
             api_base: "http://127.0.0.1:1".into(),
             session_dir: std::env::temp_dir(),
             poll_ms: 0,
+            account_id: "com.strawberry.instagram".to_string(),
             stdio: false,
             bridge_token: None,
         };
-        let app = App::new(cfg);
+        let app = App::new(cfg, Arc::new(crate::core::NoopSink));
         assert_eq!(dispatch(&app, "edit", &json!({})).unwrap_err().status, 501);
         assert_eq!(dispatch(&app, "react", &json!({})).unwrap_err().status, 501);
         assert_eq!(
@@ -415,7 +484,7 @@ mod tests {
             json!({ "ok": true })
         );
         let caps = dispatch(&app, "capabilities", &json!({})).unwrap();
-        assert_eq!(caps["capabilities"], json!(["sendText"]));
+        assert_eq!(caps["capabilities"], json!(["sendText", "readReceipts"]));
         assert_eq!(caps["protocol"], "bridge/1.7");
         // sem cookie: conversations=[] e messages=409
         assert_eq!(
@@ -428,5 +497,26 @@ mod tests {
                 .status,
             409
         );
+        // read sem sessão: 409 (require_session), nunca o antigo 501
+        let err = dispatch(
+            &app,
+            "read",
+            &json!({ "conversationId": "com.strawberry.instagram:t1" }),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 409);
+    }
+
+    #[test]
+    fn read_item_mais_recente() {
+        let msgs = vec![
+            json!({ "id": "t1:m1", "side": "in" }),
+            json!({ "id": "t1:m2", "side": "out" }),
+        ];
+        // Prefere a última incoming, mesmo havendo out posterior.
+        assert_eq!(latest_seen_item_id(&msgs, "t1").as_deref(), Some("m1"));
+        let own_only = vec![json!({ "id": "t1:m9", "side": "out" })];
+        assert_eq!(latest_seen_item_id(&own_only, "t1").as_deref(), Some("m9"));
+        assert_eq!(latest_seen_item_id(&[], "t1"), None);
     }
 }

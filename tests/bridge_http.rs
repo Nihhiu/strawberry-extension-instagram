@@ -1,6 +1,7 @@
-// Teste de integração HTTP contra uma API direct_v2 FALSA (mock local).
-// Porte do test.mjs do Node: login por cookie (persistência), inbox/thread
-// normalizados, envio registado pelo mock, e 501 honesto ao editar.
+// Teste de integração HTTP contra uma API GraphQL FALSA (mock local).
+// O REST /api/v1/direct_v2 morreu no www (404 login) mesmo com sessão
+// válida; o cliente web usa Relay GraphQL, que é o que a bridge fala:
+// bootstrap com tokens LSD/DTSG, inbox, thread detail, send e mark-read.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -100,23 +101,48 @@ fn start_mock() -> Mock {
                     respond(&mut stream, 401, "{}");
                     return;
                 }
-                if path.starts_with("/api/v1/direct_v2/inbox/") {
+                if path == "/" && method == "GET" {
+                    // Bootstrap: tokens que o cliente web lê da página inicial.
                     respond(
                         &mut stream,
                         200,
-                        r#"{"inbox":{"threads":[{"thread_id":"t1","users":[{"pk":42,"username":"ana.martins","full_name":"Ana Martins"}],"read_state":1,"last_permanent_item":{"id":"m1","user_id":42,"text":"Olá do Instagram","timestamp":"1790000001000000"}}]}}"#,
+                        r#"<html><head><script>{"DTSGInitialData",[],{"token":"dtsg123"} "LSD",[],{"token":"lsd123"}</script></head></html>"#,
                     );
-                } else if path.starts_with("/api/v1/direct_v2/threads/t1/items/")
-                    && method == "POST"
-                {
-                    sent.lock().unwrap().push(body);
-                    respond(&mut stream, 200, r#"{"id":"m9"}"#);
-                } else if path.starts_with("/api/v1/direct_v2/threads/t1/") && method == "GET" {
-                    respond(
-                        &mut stream,
-                        200,
-                        r#"{"thread":{"items":[{"id":"m1","user_id":42,"text":"Olá do Instagram","timestamp":"1790000001000000"}]}}"#,
-                    );
+                } else if path.starts_with("/api/graphql") && method == "POST" {
+                    let thread_json = r#"{"id":"t1","thread_id":"3402820001","thread_fbid":"t1","thread_title":"","viewer_id":"7","viewer":{"interop_messaging_user_fbid":"111"},"users":[{"id":"7","username":"eu","full_name":"Eu","interop_messaging_user_fbid":"111"},{"id":"42","username":"ana.martins","full_name":"Ana Martins","interop_messaging_user_fbid":"222"}],"marked_as_unread":false,"last_activity_timestamp_ms":1790000001000,"slide_read_receipts":[{"participant_fbid":"111","watermark_timestamp_ms":1790000001000},{"participant_fbid":"222","watermark_timestamp_ms":0}],"slide_messages":{"edges":[{"node":{"id":"mid.$m1","sender_fbid":"222","content_type":"TEXT","text_body":"Olá do Instagram","timestamp_ms":1790000001000}}]}}"#;
+                    let thread_val: serde_json::Value =
+                        serde_json::from_str(thread_json).unwrap();
+                    if body.contains("useFeatureLimitsOffMsysQuery") {
+                        respond(&mut stream, 200, r#"{"data":{"xfb_feature_limits":{}}}"#);
+                    } else if body.contains("PolarisDirectInboxQuery") {
+                        let payload = serde_json::json!({
+                            "data": { "get_slide_mailbox_for_iris_subscription": {
+                                "threads_by_folder": { "edges": [
+                                    { "node": { "as_ig_direct_thread": thread_val } }
+                                ] }
+                            } }
+                        });
+                        respond(&mut stream, 200, &payload.to_string());
+                    } else if body.contains("IGDThreadDetailQuery") {
+                        let payload = serde_json::json!({
+                            "data": { "get_slide_thread_nullable": {
+                                "as_ig_direct_thread": thread_val
+                            } }
+                        });
+                        respond(&mut stream, 200, &payload.to_string());
+                    } else if body.contains("IGDirectTextSendMutation") {
+                        sent.lock().unwrap().push(body);
+                        respond(&mut stream, 200, r#"{"data":{"x":{"id":"mid.$m9"}}}"#);
+                    } else if body.contains("useIGDMarkThreadAsReadMutation") {
+                        sent.lock().unwrap().push(body);
+                        respond(
+                            &mut stream,
+                            200,
+                            r#"{"data":{"xig_direct_item_seen_mutation_with_slide_messaging_response":{"watermark_timestamp_ms":1790000001000}}}"#,
+                        );
+                    } else {
+                        respond(&mut stream, 404, "{}");
+                    }
                 } else {
                     respond(&mut stream, 404, "{}");
                 }
@@ -270,6 +296,22 @@ fn bridge_http_paridade_node() {
             .iter()
             .any(|b| b.contains("ol%C3%A1+IG") || b.contains("olá")),
         "mock recebeu o envio (form): {recorded:?}"
+    );
+
+    // read: mutation GraphQL com o thread_id interno MLS + último mid
+    let (status, body) = http(
+        port,
+        "POST",
+        "/messages/read",
+        Some(r#"{"conversationId":"com.strawberry.instagram:t1"}"#),
+    );
+    assert_eq!(status, 200, "read: {body}");
+    let recorded = mock.sent.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|b| b.contains("3402820001") && b.contains("mid.%24m1")),
+        "mock recebeu mark-read GraphQL (internal id + mid): {recorded:?}"
     );
 
     let (status, _) = http(

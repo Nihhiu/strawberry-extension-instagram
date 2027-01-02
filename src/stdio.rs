@@ -7,14 +7,11 @@
 use crate::dispatch::dispatch;
 use crate::state::App;
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
-use std::sync::Arc;
+use std::io::{BufRead, Stdout, Write};
+use std::sync::{Arc, Mutex};
 
-pub fn run(app: Arc<App>) -> ! {
-    eprintln!(
-        "[bridge] transporte stdio ativo (porta {} ignorada)",
-        app.config.port
-    );
+pub fn run(app: Arc<App>, stdout: Arc<Mutex<Stdout>>, port: u16) -> ! {
+    eprintln!("[bridge] transporte stdio ativo (porta {port} ignorada)");
     let stdin = std::io::stdin();
     let reader = stdin.lock();
     for line in reader.lines() {
@@ -23,9 +20,12 @@ pub fn run(app: Arc<App>) -> ! {
             continue;
         }
         let app = Arc::clone(&app);
+        // O mesmo `stdout` partilhado com o StdoutSink: respostas e
+        // eventos NDJSON serializam no mesmo lock, como antes.
+        let stdout = Arc::clone(&stdout);
         std::thread::spawn(move || {
-            let respond = |app: &App, payload: Value| {
-                let mut out = app.stdout.lock().unwrap();
+            let respond = |payload: Value| {
+                let mut out = stdout.lock().unwrap();
                 let _ = writeln!(out, "{payload}");
                 let _ = out.flush();
             };
@@ -39,11 +39,10 @@ pub fn run(app: Arc<App>) -> ! {
                     let empty = Value::Object(Default::default());
                     let params = req.get("params").filter(|p| !p.is_null()).unwrap_or(&empty);
                     match dispatch(&app, &method, params) {
-                        Ok(result) => respond(&app, json!({ "id": id, "result": result })),
+                        Ok(result) => respond(json!({ "id": id, "result": result })),
                         Err(e) => {
                             eprintln!("[bridge:stdio] {}", e.message);
                             respond(
-                                &app,
                                 json!({ "id": id, "error": { "code": e.status, "message": e.message } }),
                             );
                         }
@@ -52,7 +51,6 @@ pub fn run(app: Arc<App>) -> ! {
                 Err(e) => {
                     eprintln!("[bridge:stdio] {e}");
                     respond(
-                        &app,
                         json!({ "id": Value::Null, "error": { "code": 500, "message": e.to_string() } }),
                     );
                 }

@@ -6,6 +6,9 @@ pub struct Config {
     pub api_base: String,
     pub session_dir: PathBuf,
     pub poll_ms: u64,
+    /// Identidade da conta/provider (espelho de `CoreConfig::account_id`);
+    /// não altera caminho nenhum — `session_dir` já é por conta.
+    pub account_id: String,
     pub stdio: bool,
     pub bridge_token: Option<String>,
 }
@@ -41,6 +44,7 @@ impl Config {
                 .to_string(),
             session_dir,
             poll_ms,
+            account_id: crate::normalize::PROVIDER_ID.to_string(),
             stdio: std::env::var("STRAWBERRY_TRANSPORT")
                 .map(|v| v == "stdio")
                 .unwrap_or(false),

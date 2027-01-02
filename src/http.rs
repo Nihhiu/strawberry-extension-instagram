@@ -2,6 +2,7 @@
 // o cliente faz pedidos curtos e tolera `Connection: close`; SSE fica
 // aberto com heartbeat de 15 s como no harness Node).
 // Rotas e semântica espelham common/bridge-server.mjs §rotas.
+use crate::core::SseSink;
 use crate::dispatch::dispatch;
 use crate::error::BridgeError;
 use crate::state::App;
@@ -185,8 +186,8 @@ fn send_error(stream: &mut TcpStream, status: u16, message: &str) {
     send_json(stream, status, &json!({ "error": message }));
 }
 
-fn authorized(app: &App, req: &Request) -> bool {
-    let Some(token) = &app.config.bridge_token else {
+fn authorized(bridge_token: &Option<String>, req: &Request) -> bool {
+    let Some(token) = bridge_token else {
         return true;
     };
     if let Some(auth) = req.headers.get("authorization") {
@@ -216,7 +217,13 @@ fn read_json_body(req: &Request) -> Result<Value, BridgeError> {
         .map_err(|e| BridgeError::new(format!("JSON inválido: {e}"), 500))
 }
 
-fn handle(app: &Arc<App>, mut stream: TcpStream) {
+fn handle(
+    app: &Arc<App>,
+    sse: &Arc<SseSink>,
+    port: u16,
+    bridge_token: &Option<String>,
+    mut stream: TcpStream,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::new(s),
@@ -234,8 +241,8 @@ fn handle(app: &Arc<App>, mut stream: TcpStream) {
         Ok(result) => send_json(stream, 200, &result),
         Err(e) => {
             eprintln!(
-                "[bridge:{}] {} {} falhou: {}",
-                app.config.port, req.method, path, e.message
+                "[bridge:{port}] {} {} falhou: {}",
+                req.method, path, e.message
             );
             send_error(stream, e.status, &e.message);
         }
@@ -249,7 +256,7 @@ fn handle(app: &Arc<App>, mut stream: TcpStream) {
         send_json(&mut stream, 200, &json!({ "ok": true }));
         return;
     }
-    if !authorized(app, &req) {
+    if !authorized(bridge_token, &req) {
         send_error(
             &mut stream,
             401,
@@ -310,20 +317,18 @@ fn handle(app: &Arc<App>, mut stream: TcpStream) {
         let Ok(mut clone) = stream.try_clone() else {
             return;
         };
-        app.register_sse(
+        sse.register(
             clone
                 .try_clone()
                 .unwrap_or_else(|_| stream.try_clone().unwrap()),
         );
-        // Heartbeat 15 s; escrita falhada = cliente caído (limpeza no broadcast ou aqui).
-        let clients = Arc::clone(&app.sse_clients);
+        // Heartbeat 15 s; escrita falhada = cliente caído (a limpeza da
+        // lista acontece no próximo broadcast do SseSink).
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(15));
             if clone.write_all(b": ping\n\n").is_err() || clone.flush().is_err() {
-                // remove a entrada correspondente (best-effort por igualdade de peer)
                 break;
             }
-            let _ = &clients;
         });
         // A ligação fica aberta: esta thread de pedido termina, o socket
         // vive na lista de clientes SSE + thread de heartbeat.
@@ -403,14 +408,16 @@ fn handle(app: &Arc<App>, mut stream: TcpStream) {
     );
 }
 
-pub fn run(app: Arc<App>) {
+pub fn run(app: Arc<App>, sse: Arc<SseSink>, port: u16, bridge_token: Option<String>) {
     let listener =
-        TcpListener::bind(("127.0.0.1", app.config.port)).expect("bind à porta da bridge HTTP");
+        TcpListener::bind(("127.0.0.1", port)).expect("bind à porta da bridge HTTP");
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
                 let app = Arc::clone(&app);
-                std::thread::spawn(move || handle(&app, s));
+                let sse = Arc::clone(&sse);
+                let bridge_token = bridge_token.clone();
+                std::thread::spawn(move || handle(&app, &sse, port, &bridge_token, s));
             }
             Err(_) => continue,
         }

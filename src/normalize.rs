@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 pub const PROVIDER_ID: &str = "com.strawberry.instagram";
 pub const PLATFORM_NAME: &str = "Instagram";
-pub const CAPABILITIES: [&str; 1] = ["sendText"];
+pub const CAPABILITIES: [&str; 2] = ["sendText", "readReceipts"];
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -151,6 +151,11 @@ pub struct ConversationInput {
     pub unread: i64,
     pub ts: i64,
     pub preview: String,
+    pub last_outbound_ts: Option<i64>,
+    /// "dm" | "group" (contrato da app; qualquer outro valor vira "dm").
+    pub kind: String,
+    /// Só para grupos: [{id, name, initials, role?}] sem o viewer.
+    pub members: Vec<Value>,
 }
 
 pub fn build_conversation(input: &ConversationInput, now: i64) -> Value {
@@ -168,7 +173,12 @@ pub fn build_conversation(input: &ConversationInput, now: i64) -> Value {
     m.insert("tone".into(), json!(tone_for(&input.external_id)));
     m.insert("subtitle".into(), json!(PLATFORM_NAME));
     m.insert("online".into(), json!(false));
-    m.insert("kind".into(), json!("dm"));
+    // kind real do payload (DM vs grupo); members só em grupos com lista.
+    let kind = if input.kind == "group" { "group" } else { "dm" };
+    m.insert("kind".into(), json!(kind));
+    if kind == "group" && !input.members.is_empty() {
+        m.insert("members".into(), json!(input.members));
+    }
     m.insert("unread".into(), json!(input.unread));
     m.insert("priority".into(), json!(false));
     m.insert("archived".into(), json!(false));
@@ -179,6 +189,10 @@ pub fn build_conversation(input: &ConversationInput, now: i64) -> Value {
         json!(last_at_label_for(input.ts, now)),
     );
     m.insert("sortKey".into(), json!(input.ts));
+    // CONTRACT §1: só emitir quando conhecido e > 0; ausente = desconhecido.
+    if let Some(ts) = input.last_outbound_ts.filter(|v| *v > 0) {
+        m.insert("lastOutboundTs".into(), json!(ts));
+    }
     Value::Object(m)
 }
 
@@ -327,10 +341,19 @@ pub struct ThreadNorm {
     pub unread: i64,
     pub ts: i64,
     pub preview: String,
+    pub last_outbound_ts: Option<i64>,
 }
 
 /// thread direct_v2 -> dados de conversa (sem montar o objeto final).
-pub fn normalize_thread(thread: &Value, fallback_now: i64) -> Option<ThreadNorm> {
+/// `my_user_id` (viewer já resolvido pelo caller, ex.: `data.viewer_id`):
+/// quando o último item é do próprio utilizador, `last_outbound_ts` é o ts
+/// desse item; caso contrário (item incoming ou viewer desconhecido) é None
+/// — nunca inventar (CONTRACT §1).
+pub fn normalize_thread(
+    thread: &Value,
+    fallback_now: i64,
+    my_user_id: Option<&str>,
+) -> Option<ThreadNorm> {
     let external_id = get(thread, "thread_id")
         .filter(|v| !v.is_null())
         .or_else(|| get(thread, "id"))
@@ -356,6 +379,13 @@ pub fn normalize_thread(thread: &Value, fallback_now: i64) -> Option<ThreadNorm>
         }
     };
     let ts = ts_ms(last.and_then(|l| get(l, "timestamp")), fallback_now);
+    let last_outbound_ts = match (my_user_id, last.and_then(|l| get(l, "user_id"))) {
+        (Some(me), Some(uid)) if !me.is_empty() => match js_string(Some(uid)).filter(|s| s == me) {
+            Some(_) if ts > 0 => Some(ts),
+            _ => None,
+        },
+        _ => None,
+    };
     let preview = last
         .and_then(|l| get(l, "text"))
         .filter(|v| !v.is_null())
@@ -373,6 +403,7 @@ pub fn normalize_thread(thread: &Value, fallback_now: i64) -> Option<ThreadNorm>
         unread,
         ts,
         preview,
+        last_outbound_ts,
     })
 }
 
@@ -535,11 +566,12 @@ mod tests {
             "read_state":1,
             "last_permanent_item":{"id":"m1","text":"Olá","timestamp":"1790000001000000"}
         });
-        let n = normalize_thread(&thread, 1000).unwrap();
+        let n = normalize_thread(&thread, 1000, None).unwrap();
         assert_eq!(n.external_id, "t1");
         assert_eq!(n.title, "Ana Martins");
         assert_eq!(n.ts, 1_790_000_001_000);
         assert_eq!(n.preview, "Olá");
+        assert_eq!(n.last_outbound_ts, None);
         let c = build_conversation(
             &ConversationInput {
                 external_id: n.external_id.clone(),
@@ -547,6 +579,9 @@ mod tests {
                 unread: n.unread,
                 ts: n.ts,
                 preview: n.preview.clone(),
+                last_outbound_ts: n.last_outbound_ts,
+                kind: "dm".into(),
+                members: vec![],
             },
             n.ts,
         );
@@ -554,6 +589,104 @@ mod tests {
         assert_eq!(c["initials"], "AM");
         assert_eq!(c["platformId"], "instagram");
         assert_eq!(c["groupLabel"], "Today");
+    }
+
+    #[test]
+    fn last_outbound_ts_proprio_vs_alheio() {
+        let base = |user_id: Value| {
+            json!({
+                "thread_id":"t1",
+                "users":[{"pk":42,"username":"ana.martins","full_name":"Ana Martins"}],
+                "read_state":1,
+                "last_permanent_item":{"id":"m1","user_id":user_id,"text":"x","timestamp":"1790000001000000"}
+            })
+        };
+        // Último item do próprio (viewer "7", user_id numérico 7) -> Some(ts)
+        let own = normalize_thread(&base(json!(7)), 1000, Some("7")).unwrap();
+        assert_eq!(own.last_outbound_ts, Some(1_790_000_001_000));
+        // Último item incoming -> None (omitir, nunca inventar)
+        let other = normalize_thread(&base(json!(42)), 1000, Some("7")).unwrap();
+        assert_eq!(other.last_outbound_ts, None);
+        // Viewer desconhecido -> None mesmo se o item fosse nosso
+        let unknown = normalize_thread(&base(json!(7)), 1000, None).unwrap();
+        assert_eq!(unknown.last_outbound_ts, None);
+    }
+
+    #[test]
+    fn build_conversation_last_outbound_condicional() {
+        let input = |last_outbound_ts: Option<i64>| ConversationInput {
+            external_id: "t1".into(),
+            title: "Ana Martins".into(),
+            unread: 0,
+            ts: 1_790_000_001_000,
+            preview: "Olá".into(),
+            last_outbound_ts,
+            kind: "dm".into(),
+            members: vec![],
+        };
+        let some = build_conversation(&input(Some(1_790_000_001_000)), 1_790_000_001_000);
+        assert_eq!(some["lastOutboundTs"], json!(1_790_000_001_000i64));
+        let none = build_conversation(&input(None), 1_790_000_001_000);
+        assert!(none.get("lastOutboundTs").is_none(), "None não emite campo");
+        let zero = build_conversation(&input(Some(0)), 1_790_000_001_000);
+        assert!(
+            zero.get("lastOutboundTs").is_none(),
+            "Some(0) não emite campo"
+        );
+    }
+
+    #[test]
+    fn build_conversation_grupo_emite_kind_e_members() {
+        let base = ConversationInput {
+            external_id: "g1".into(),
+            title: "Paula Ferreira and Matilde".into(),
+            unread: 0,
+            ts: 1_790_000_001_000,
+            preview: "Olá".into(),
+            last_outbound_ts: None,
+            kind: "group".into(),
+            members: vec![
+                json!({"id":"7616767019","name":"Paula Ferreira","initials":"PF","role":"admin"}),
+                json!({"id":"62325427317","name":"Matilde","initials":"M"}),
+            ],
+        };
+        let c = build_conversation(&base, 1_790_000_001_000);
+        assert_eq!(c["kind"], "group");
+        assert_eq!(c["members"].as_array().unwrap().len(), 2);
+        assert_eq!(c["members"][0]["name"], "Paula Ferreira");
+        // DM nunca emite members, mesmo que a lista venha preenchida.
+        let dm_input = ConversationInput {
+            kind: "dm".into(),
+            ..ConversationInput {
+                external_id: base.external_id.clone(),
+                title: base.title.clone(),
+                unread: base.unread,
+                ts: base.ts,
+                preview: base.preview.clone(),
+                last_outbound_ts: None,
+                kind: "group".into(),
+                members: base.members.clone(),
+            }
+        };
+        let dm = build_conversation(&dm_input, 1_790_000_001_000);
+        assert_eq!(dm["kind"], "dm");
+        assert!(dm.get("members").is_none(), "DM não emite members");
+        // kind desconhecido cai para dm.
+        let weird = ConversationInput {
+            kind: "whatever".into(),
+            members: vec![],
+            ..ConversationInput {
+                external_id: "t9".into(),
+                title: "X".into(),
+                unread: 0,
+                ts: 1_790_000_001_000,
+                preview: "".into(),
+                last_outbound_ts: None,
+                kind: "dm".into(),
+                members: vec![],
+            }
+        };
+        assert_eq!(build_conversation(&weird, 1_790_000_001_000)["kind"], "dm");
     }
 
     fn strip_volatile(v: &Value) -> Value {
@@ -586,7 +719,7 @@ mod tests {
             if let Some(thread) = sc.get("thread") {
                 let input = &thread["input"];
                 let expected = &thread["expected"];
-                let n = normalize_thread(input, 0).expect(name);
+                let n = normalize_thread(input, 0, None).expect(name);
                 let conv = build_conversation(
                     &ConversationInput {
                         external_id: n.external_id.clone(),
@@ -594,6 +727,9 @@ mod tests {
                         unread: n.unread,
                         ts: n.ts,
                         preview: n.preview.clone(),
+                        last_outbound_ts: n.last_outbound_ts,
+                        kind: "dm".into(),
+                        members: vec![],
                     },
                     n.ts,
                 );

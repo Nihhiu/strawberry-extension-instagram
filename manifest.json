@@ -1,7 +1,7 @@
 {
   "id": "com.strawberry.instagram",
   "name": "Instagram",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Instagram DMs extension. Copy the sessionid cookie from instagram.com (DevTools → Application → Cookies) and paste it into Strawberry. Unofficial — may break when Instagram changes and could put your account at risk.",
   "platform": {
     "name": "Instagram",
@@ -13,7 +13,8 @@
   "endpoint": "http://127.0.0.1:8793",
   "protocol": "bridge/1.7",
   "capabilities": [
-    "sendText"
+    "sendText",
+    "readReceipts"
   ],
   "formatting": {
     "rules": {
@@ -33,7 +34,12 @@
         "secret": true,
         "placeholder": "sessionid=...; csrftoken=..."
       }
-    ]
+    ],
+    "webLogin": {
+      "url": "https://www.instagram.com/accounts/login/",
+      "domains": ["instagram.com"],
+      "cookies": ["sessionid", "csrftoken"]
+    }
   },
   "permissions": [
     "network:127.0.0.1",

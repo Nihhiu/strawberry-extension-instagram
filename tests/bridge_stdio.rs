@@ -1,4 +1,4 @@
-// Teste de integração stdio (NDJSON) contra mock direct_v2 stateful:
+// Teste de integração stdio (NDJSON) contra mock GraphQL stateful:
 // health/capabilities/authStatus/send correlacionados por id, evento
 // message.created emitido pelo poll ao aparecer mensagem nova, e saída
 // limpa quando o stdin fecha (EOF).
@@ -77,6 +77,38 @@ struct Mock {
     sent: Arc<Mutex<Vec<String>>>,
 }
 
+fn graph_node(id: &str, text: &str, ts_ms: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "sender_fbid": "222",
+        "content_type": "TEXT",
+        "text_body": text,
+        "timestamp_ms": ts_ms
+    })
+}
+
+fn graph_thread(nodes: Vec<serde_json::Value>, last_activity_ms: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": "t1",
+        "thread_id": "3402820001",
+        "thread_fbid": "t1",
+        "thread_title": "",
+        "viewer_id": "7",
+        "viewer": { "interop_messaging_user_fbid": "111" },
+        "users": [
+            { "id": "7", "username": "eu", "full_name": "Eu", "interop_messaging_user_fbid": "111" },
+            { "id": "42", "username": "ana.martins", "full_name": "Ana Martins", "interop_messaging_user_fbid": "222" }
+        ],
+        "marked_as_unread": false,
+        "last_activity_timestamp_ms": last_activity_ms,
+        "slide_read_receipts": [
+            { "participant_fbid": "111", "watermark_timestamp_ms": last_activity_ms },
+            { "participant_fbid": "222", "watermark_timestamp_ms": 0 }
+        ],
+        "slide_messages": { "edges": nodes.iter().map(|n| serde_json::json!({ "node": n })).collect::<Vec<_>>() }
+    })
+}
+
 fn start_mock() -> Mock {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -97,28 +129,58 @@ fn start_mock() -> Mock {
                     respond(&mut stream, 401, "{}");
                     return;
                 }
-                if path.starts_with("/api/v1/direct_v2/inbox/") {
-                    let call = inbox_calls.fetch_add(1, Ordering::SeqCst) + 1;
-                    let (id, text, ts) = if call == 1 {
-                        ("m1", "primeira", "1790000001000000")
-                    } else {
-                        ("m2", "segunda nova", "1790000002000000")
-                    };
-                    let body = format!(
-                        r#"{{"viewer_id":7,"viewer":{{"full_name":"Eu"}},"inbox":{{"threads":[{{"thread_id":"t1","users":[{{"pk":42,"username":"ana.martins","full_name":"Ana Martins"}}],"read_state":1,"last_permanent_item":{{"id":"{id}","user_id":42,"text":"{text}","timestamp":"{ts}"}}}}]}}}}"#
-                    );
-                    respond(&mut stream, 200, &body);
-                } else if path.starts_with("/api/v1/direct_v2/threads/t1/items/")
-                    && method == "POST"
-                {
-                    sent.lock().unwrap().push(body);
-                    respond(&mut stream, 200, r#"{"id":"m9"}"#);
-                } else if path.starts_with("/api/v1/direct_v2/threads/t1/") && method == "GET" {
+                if path == "/" && method == "GET" {
                     respond(
                         &mut stream,
                         200,
-                        r#"{"thread":{"items":[{"id":"m2","user_id":42,"text":"segunda nova","timestamp":"1790000002000000"},{"id":"m1","user_id":42,"text":"primeira","timestamp":"1790000001000000"}]}}"#,
+                        r#"<html><head><script>{"DTSGInitialData",[],{"token":"dtsg123"} "LSD",[],{"token":"lsd123"}</script></head></html>"#,
                     );
+                } else if path.starts_with("/api/graphql") && method == "POST" {
+                    if body.contains("useFeatureLimitsOffMsysQuery") {
+                        respond(&mut stream, 200, r#"{"data":{"xfb_feature_limits":{}}}"#);
+                    } else if body.contains("PolarisDirectInboxQuery") {
+                        let call = inbox_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        let (id, text, ts_ms) = if call == 1 {
+                            ("mid.$m1", "primeira", 1790000001000i64)
+                        } else {
+                            ("mid.$m2", "segunda nova", 1790000002000i64)
+                        };
+                        let thread_val = graph_thread(vec![graph_node(id, text, ts_ms)], ts_ms);
+                        let payload = serde_json::json!({
+                            "data": { "get_slide_mailbox_for_iris_subscription": {
+                                "threads_by_folder": { "edges": [
+                                    { "node": { "as_ig_direct_thread": thread_val } }
+                                ] }
+                            } }
+                        });
+                        respond(&mut stream, 200, &payload.to_string());
+                    } else if body.contains("IGDThreadDetailQuery") {
+                        // newest-first, como o payload real
+                        let thread_val = graph_thread(
+                            vec![
+                                graph_node("mid.$m2", "segunda nova", 1790000002000),
+                                graph_node("mid.$m1", "primeira", 1790000001000),
+                            ],
+                            1790000002000,
+                        );
+                        let payload = serde_json::json!({
+                            "data": { "get_slide_thread_nullable": {
+                                "as_ig_direct_thread": thread_val
+                            } }
+                        });
+                        respond(&mut stream, 200, &payload.to_string());
+                    } else if body.contains("IGDirectTextSendMutation") {
+                        sent.lock().unwrap().push(body);
+                        respond(&mut stream, 200, r#"{"data":{"x":{"id":"mid.$m9"}}}"#);
+                    } else if body.contains("useIGDMarkThreadAsReadMutation") {
+                        respond(
+                            &mut stream,
+                            200,
+                            r#"{"data":{"xig_direct_item_seen_mutation_with_slide_messaging_response":{"watermark_timestamp_ms":1790000002000}}}"#,
+                        );
+                    } else {
+                        respond(&mut stream, 404, "{}");
+                    }
                 } else {
                     respond(&mut stream, 404, "{}");
                 }

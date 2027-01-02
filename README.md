@@ -9,8 +9,8 @@ Implemented in **Rust** as a standalone sidecar binary (`server.exe` on Windows)
 ## Status (EN)
 
 - **Experimental and unofficial.** Meta may change endpoints, expire the session or ask for a checkpoint. Re-import a fresh cookie if `/auth/status` reports an error.
-- **Login:** paste the `sessionid` cookie from instagram.com (DevTools -> Application -> Cookies). The cookie is stored only in the local session folder (`cookie.txt`, written atomically) and is sent only to Instagram.
-- **Capabilities:** `sendText` only. Edit, react, typing and read receipts return `501` (declared honestly). Received media is listed, not downloaded.
+- **Login:** click **Sign in on the web** in Strawberry (1.3.0 or newer) to log in at instagram.com and capture the `sessionid` and `csrftoken` cookies, or paste the `sessionid` cookie manually (DevTools -> Application -> Cookies). The cookie is stored only in the local session folder (`cookie.txt`, written atomically) and is sent only to Instagram.
+- **Capabilities:** `sendText`, `readReceipts`. Edit, react and typing return `501` (declared honestly). Received media is listed, not downloaded.
 - **Polling:** inbox/threads sync every 60 s (`INSTAGRAM_POLL_MS`); new incoming messages are emitted as `message.created` events.
 - **Platforms:** per-OS packages — Windows x64 (`server.exe`), Linux x64, macOS Intel and macOS Apple Silicon (`server`) — each `.zip` with `manifest.json` + binary + `LICENSE` at its root. The catalog selects the package for your platform (the core restores the executable bit on Unix).
 - **Account risk:** automation with a cookie can trigger a checkpoint or ban. Use a secondary account.
@@ -18,8 +18,8 @@ Implemented in **Rust** as a standalone sidecar binary (`server.exe` on Windows)
 ## Estado (PT)
 
 - **Experimental e nao-oficial.** A Meta pode mudar endpoints, expirar a sessao ou pedir checkpoint. Reimporta um cookie novo se `/auth/status` mostrar erro.
-- **Login:** cola o cookie `sessionid` de instagram.com (DevTools -> Application -> Cookies). O cookie fica apenas na pasta de sessao local (`cookie.txt`, escrita atomica) e so e enviado para o Instagram.
-- **Capacidades:** apenas `sendText`. Editar, reagir, typing e read receipts devolvem `501` honesto. Media recebida e listada, nao descarregada.
+- **Login:** clica em **Entrar na web** no Strawberry (1.3.0 ou mais recente) para iniciar sessao em instagram.com e obter os cookies `sessionid` e `csrftoken`, ou cola manualmente o cookie `sessionid` (DevTools -> Application -> Cookies). O cookie fica apenas na pasta de sessao local (`cookie.txt`, escrita atomica) e so e enviado para o Instagram.
+- **Capacidades:** `sendText`, `readReceipts`. Editar, reagir e typing devolvem `501` honesto. Media recebida e listada, nao descarregada.
 - **Plataformas:** pacotes por SO - Windows x64 (`server.exe`), Linux x64, macOS Intel e macOS Apple Silicon (`server`) - cada `.zip` com `manifest.json` + binario + `LICENSE` na raiz. O catalogo escolhe o pacote da tua plataforma (o core repoe o bit executavel em Unix).
 - **Risco de conta:** automacao com cookie pode levar a checkpoint/ban. Usa uma conta secundaria.
 
